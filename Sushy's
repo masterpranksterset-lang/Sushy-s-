@@ -1,0 +1,360 @@
+import React, { useEffect, useMemo, useRef, useState } from "react"; import { motion, AnimatePresence } from "framer-motion"; import { ShoppingCart, Plus, Image as ImageIcon, Trash2, Upload, Search, IndianRupee, CreditCard, School, User, Phone, Building2, Clock, MapPin, Settings, QrCode, Wand2, ChevronDown, X } from "lucide-react"; import { Button } from "@/components/ui/button"; import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"; import { Input } from "@/components/ui/input"; import { Textarea } from "@/components/ui/textarea"; import { Badge } from "@/components/ui/badge"; import { Label } from "@/components/ui/label"; import { Switch } from "@/components/ui/switch"; import { Sheet, SheetContent, SheetFooter, SheetHeader, SheetTitle, SheetTrigger } from "@/components/ui/sheet"; import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog"; import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+
+// --- Types type MenuItem = { id: string; name: string; description?: string; price: number; category?: string; image?: string; // data URL or hosted URL veg?: boolean; available?: boolean; };
+
+type CartItem = { item: MenuItem; qty: number };
+
+type CheckoutDetails = { name: string; phone: string; college: string; hostelRoom: string; deliveryType: "Pick-up" | "Delivery"; timeslot: string; note?: string; };
+
+// --- Utilities const STORAGE_KEYS = { MENU: "campus_app_menu_v1", SETTINGS: "campus_app_settings_v1", };
+
+const currency = (n: number) => ₹${n.toLocaleString("en-IN", { maximumFractionDigits: 0 })};
+
+function uid(prefix = "id") { return ${prefix}_${Math.random().toString(36).slice(2, 9)}; }
+
+function useLocalStorage<T>(key: string, initialValue: T) { const [value, setValue] = useState<T>(() => { try { const raw = localStorage.getItem(key); return raw ? (JSON.parse(raw) as T) : initialValue; } catch { return initialValue; } }); useEffect(() => { try { localStorage.setItem(key, JSON.stringify(value)); } catch {} }, [key, value]); return [value, setValue] as const; }
+
+// --- Razorpay Loader (optional) function useRazorpayLoader() { const [loaded, setLoaded] = useState(false); useEffect(() => { const existing = document.querySelector("script#rzp-checkout"); if (existing) { setLoaded(true); return; } const s = document.createElement("script"); s.id = "rzp-checkout"; s.src = "https://checkout.razorpay.com/v1/checkout.js"; s.async = true; s.onload = () => setLoaded(true); document.body.appendChild(s); }, []); return loaded; }
+
+// --- Main Component export default function CampusFoodApp() { const [menu, setMenu] = useLocalStorage<MenuItem[]>(STORAGE_KEYS.MENU, demoMenu()); const [query, setQuery] = useState(""); const [filters, setFilters] = useState<{ veg?: boolean; categories: Record<string, boolean> }>({ veg: undefined, categories: {} }); const [cartOpen, setCartOpen] = useState(false); const [cart, setCart] = useState<CartItem[]>([]); const [adminMode, setAdminMode] = useState(false); const [settings, setSettings] = useLocalStorage(STORAGE_KEYS.SETTINGS, { brand: "Campus Bites", address: "Food Court, Main Block", upiId: "your-vpa@bank", // for UPI intent fallback razorpayKeyId: "rzp_test_1234567890abcdef", // replace with your real key deliveryFee: 0, enableUPIIntent: true, enableRazorpay: false, minOrder: 0, });
+
+const total = useMemo(() => cart.reduce((s, ci) => s + ci.item.price * ci.qty, 0), [cart]);
+
+const categories = useMemo(() => Array.from(new Set(menu.map(m => m.category || "Other"))), [menu]);
+
+const filtered = useMemo(() => { return menu.filter(m => { if (filters.veg !== undefined && m.veg !== filters.veg) return false; const cat = m.category || "Other"; const catSel = filters.categories; const hasCategoryFilter = Object.values(catSel).some(Boolean); if (hasCategoryFilter && !catSel[cat]) return false; if (query.trim()) { const q = query.toLowerCase(); return ( m.name.toLowerCase().includes(q) || (m.description || "").toLowerCase().includes(q) || (m.category || "").toLowerCase().includes(q) ); } return true; }); }, [menu, filters, query]);
+
+const addToCart = (item: MenuItem) => { setCart(prev => { const idx = prev.findIndex(ci => ci.item.id === item.id); if (idx >= 0) { const copy = [...prev]; copy[idx] = { ...copy[idx], qty: copy[idx].qty + 1 }; return copy; } return [...prev, { item, qty: 1 }]; }); };
+
+const updateQty = (id: string, qty: number) => { setCart(prev => prev.map(ci => (ci.item.id === id ? { ...ci, qty: Math.max(1, qty) } : ci))); };
+
+const removeFromCart = (id: string) => setCart(prev => prev.filter(ci => ci.item.id !== id));
+
+// --- Checkout State const [details, setDetails] = useState<CheckoutDetails>({ name: "", phone: "", college: "", hostelRoom: "", deliveryType: "Delivery", timeslot: "ASAP (30–45 mins)", note: "", });
+
+const canCheckout = cart.length > 0 && total >= (settings.minOrder || 0) && details.name && details.phone;
+
+const razorpayLoaded = useRazorpayLoader();
+
+async function payWithRazorpay() { if (!settings.enableRazorpay) return; if (!(window as any).Razorpay) return alert("Razorpay script not loaded yet.");
+
+// NOTE: For production you MUST create an order on your server and pass order_id here.
+const options: any = {
+  key: settings.razorpayKeyId,
+  amount: total * 100,
+  currency: "INR",
+  name: settings.brand,
+  description: `Order for ${details.name}`,
+  // order_id: "<generated_by_server>",
+  prefill: { name: details.name, contact: details.phone },
+  notes: { college: details.college, hostelRoom: details.hostelRoom, items: cart.map(c => `${c.item.name} x${c.qty}`).join(", ") },
+  theme: { color: "#16a34a" },
+  method: { upi: true, card: true, netbanking: true, wallet: true },
+  handler: function (response: any) {
+    alert(`Payment Success!\nPayment ID: ${response.razorpay_payment_id || "(test)"}`);
+    finalizeOrder("Razorpay");
+  },
+  modal: { ondismiss: () => console.log("Razorpay closed") },
+};
+const rzp = new (window as any).Razorpay(options);
+rzp.open();
+
+}
+
+function upiIntentUrl() { const pa = encodeURIComponent(settings.upiId || ""); const pn = encodeURIComponent(settings.brand || "Merchant"); const am = encodeURIComponent(total.toFixed(2)); const tn = encodeURIComponent(Order ${generateOrderId()}); // Minimal UPI deep link return upi://pay?pa=${pa}&pn=${pn}&am=${am}&cu=INR&tn=${tn}; }
+
+const [orderId, setOrderId] = useState<string | null>(null);
+
+function generateOrderId() { return CB-${new Date().toISOString().replace(/[-:TZ.]/g, "").slice(0, 14)}-${Math.floor(Math.random() * 1000)}; }
+
+function finalizeOrder(paymentMethod: string) { const id = generateOrderId(); setOrderId(id); setCart([]); }
+
+// --- Admin: Add Item const [newItem, setNewItem] = useState<Partial<MenuItem>>({ available: true, veg: true });
+
+async function handleImageUpload(file: File) { const reader = new FileReader(); return new Promise<string>((resolve, reject) => { reader.onload = () => resolve(reader.result as string); reader.onerror = reject; reader.readAsDataURL(file); }); }
+
+async function addMenuItem(e: React.FormEvent) { e.preventDefault(); if (!newItem.name || !newItem.price) return; const item: MenuItem = { id: uid("item"), name: newItem.name!, description: newItem.description || "", price: Number(newItem.price), category: newItem.category || "General", veg: Boolean(newItem.veg), available: newItem.available !== false, image: newItem.image || "", }; setMenu(prev => [item, ...prev]); setNewItem({ available: true, veg: true }); }
+
+function removeMenuItem(id: string) { if (!confirm("Remove this item from menu?")) return; setMenu(prev => prev.filter(m => m.id !== id)); }
+
+return ( <div className="min-h-screen bg-gradient-to-b from-white to-slate-50"> {/* Header */} <header className="sticky top-0 z-40 backdrop-blur bg-white/75 border-b border-slate-100"> <div className="max-w-6xl mx-auto px-4 py-3 flex items-center justify-between"> <div className="flex items-center gap-3"> <div className="w-10 h-10 rounded-2xl bg-emerald-500 grid place-content-center text-white font-bold">CB</div> <div> <h1 className="text-xl font-semibold">{settings.brand}</h1> <p className="text-xs text-slate-500 flex items-center gap-1"><MapPin className="w-3 h-3" /> {settings.address}</p> </div> </div>
+
+<div className="flex items-center gap-2">
+        <div className="hidden md:flex items-center gap-2 bg-slate-100 rounded-xl px-3 py-2">
+          <Search className="w-4 h-4 text-slate-500" />
+          <input value={query} onChange={e => setQuery(e.target.value)} placeholder="Search menu, e.g. paneer, burger" className="bg-transparent outline-none text-sm w-64" />
+        </div>
+
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button variant="outline" className="rounded-2xl"><ChevronDown className="w-4 h-4 mr-2"/>Filters</Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="w-56">
+            <DropdownMenuLabel>Diet</DropdownMenuLabel>
+            <DropdownMenuCheckboxItem checked={filters.veg === true} onCheckedChange={(v) => setFilters(f => ({ ...f, veg: v ? true : undefined }))}>Veg only</DropdownMenuCheckboxItem>
+            <DropdownMenuCheckboxItem checked={filters.veg === false} onCheckedChange={(v) => setFilters(f => ({ ...f, veg: v ? false : undefined }))}>Non-veg only</DropdownMenuCheckboxItem>
+            <DropdownMenuSeparator />
+            <DropdownMenuLabel>Categories</DropdownMenuLabel>
+            {categories.map(cat => (
+              <DropdownMenuCheckboxItem key={cat} checked={!!filters.categories[cat]} onCheckedChange={(v) => setFilters(f => ({ ...f, categories: { ...f.categories, [cat]: !!v } }))}>{cat}</DropdownMenuCheckboxItem>
+            ))}
+          </DropdownMenuContent>
+        </DropdownMenu>
+
+        <Button variant="ghost" className="rounded-2xl" onClick={() => setAdminMode(a => !a)}>
+          <Settings className="w-4 h-4 mr-2"/>{adminMode ? "Admin On" : "Admin Off"}
+        </Button>
+
+        <Sheet open={cartOpen} onOpenChange={setCartOpen}>
+          <SheetTrigger asChild>
+            <Button className="rounded-2xl">
+              <ShoppingCart className="w-4 h-4 mr-2" /> Cart ({cart.reduce((s,c)=>s+c.qty,0)})
+            </Button>
+          </SheetTrigger>
+          <SheetContent className="w-[420px] sm:w-[540px]">
+            <SheetHeader>
+              <SheetTitle>Your Order</SheetTitle>
+            </SheetHeader>
+            <div className="mt-4 space-y-3 max-h-[60vh] overflow-auto pr-2">
+              {cart.length === 0 && <p className="text-sm text-slate-500">Your cart is empty.</p>}
+              {cart.map(ci => (
+                <div key={ci.item.id} className="flex gap-3 items-center p-3 rounded-2xl border">
+                  <img src={ci.item.image || placeholder()} alt={ci.item.name} className="w-16 h-16 rounded-xl object-cover"/>
+                  <div className="flex-1">
+                    <div className="font-medium">{ci.item.name}</div>
+                    <div className="text-xs text-slate-500">{currency(ci.item.price)}</div>
+                    <div className="flex items-center gap-2 mt-2">
+                      <Button size="icon" variant="outline" onClick={()=> updateQty(ci.item.id, ci.qty-1)}>-</Button>
+                      <span className="w-8 text-center">{ci.qty}</span>
+                      <Button size="icon" variant="outline" onClick={()=> updateQty(ci.item.id, ci.qty+1)}>+</Button>
+                    </div>
+                  </div>
+                  <div className="text-right">
+                    <div className="font-semibold">{currency(ci.item.price * ci.qty)}</div>
+                    <Button variant="ghost" size="icon" onClick={()=> removeFromCart(ci.item.id)}><Trash2 className="w-4 h-4"/></Button>
+                  </div>
+                </div>
+              ))}
+            </div>
+            <div className="mt-4 border-t pt-4 space-y-3">
+              <div className="flex justify-between text-sm"><span>Subtotal</span><span>{currency(total)}</span></div>
+              {settings.deliveryFee > 0 && <div className="flex justify-between text-sm"><span>Delivery</span><span>{currency(settings.deliveryFee)}</span></div>}
+              <div className="flex justify-between font-semibold text-lg"><span>Total</span><span>{currency(total + (settings.deliveryFee||0))}</span></div>
+
+              <div className="grid grid-cols-1 gap-3 mt-2">
+                <Label className="text-xs">Customer Details</Label>
+                <Input placeholder="Full name" value={details.name} onChange={e=> setDetails(d=> ({...d, name: e.target.value}))} />
+                <Input placeholder="Phone" value={details.phone} onChange={e=> setDetails(d=> ({...d, phone: e.target.value}))} />
+                <Input placeholder="College / Dept" value={details.college} onChange={e=> setDetails(d=> ({...d, college: e.target.value}))} />
+                <Input placeholder="Hostel / Room (or full address)" value={details.hostelRoom} onChange={e=> setDetails(d=> ({...d, hostelRoom: e.target.value}))} />
+                <div className="flex items-center gap-3">
+                  <Badge variant={details.deliveryType === "Delivery" ? "default" : "outline"} className="cursor-pointer" onClick={()=> setDetails(d=> ({...d, deliveryType: "Delivery"}))}>Delivery</Badge>
+                  <Badge variant={details.deliveryType === "Pick-up" ? "default" : "outline"} className="cursor-pointer" onClick={()=> setDetails(d=> ({...d, deliveryType: "Pick-up"}))}>Pick-up</Badge>
+                  <Input placeholder="Timeslot (e.g., 1–2 pm)" value={details.timeslot} onChange={e=> setDetails(d=> ({...d, timeslot: e.target.value}))} />
+                </div>
+                <Textarea placeholder="Note to kitchen (no onions, extra cheese, etc.)" value={details.note} onChange={e=> setDetails(d=> ({...d, note: e.target.value}))} />
+              </div>
+
+              <div className="grid grid-cols-1 gap-2">
+                {settings.enableRazorpay && (
+                  <Button className="rounded-2xl" disabled={!canCheckout || !razorpayLoaded} onClick={payWithRazorpay}>
+                    <CreditCard className="w-4 h-4 mr-2"/> Pay with Razorpay (UPI/Card)
+                  </Button>
+                )}
+                {settings.enableUPIIntent && (
+                  <a href={canCheckout ? upiIntentUrl() : undefined} onClick={()=> canCheckout && finalizeOrder("UPI Intent")}>
+                    <Button className="w-full rounded-2xl" disabled={!canCheckout} variant="secondary">
+                      <QrCode className="w-4 h-4 mr-2"/> Pay via UPI App
+                    </Button>
+                  </a>
+                )}
+                <Button className="rounded-2xl" variant="outline" disabled={!canCheckout} onClick={()=> finalizeOrder("Cash on Delivery")}>Cash on Delivery</Button>
+              </div>
+
+              {orderId && (
+                <div className="mt-3 p-3 rounded-xl bg-emerald-50 text-emerald-700 text-sm">
+                  <div className="font-semibold">Order placed!</div>
+                  <div>Order ID: {orderId}</div>
+                  <div>We\'ll update you shortly. Save this ID for reference.</div>
+                </div>
+              )}
+            </div>
+
+            <SheetFooter className="mt-4">
+              <Button variant="ghost" onClick={()=> setCartOpen(false)}>Close</Button>
+            </SheetFooter>
+          </SheetContent>
+        </Sheet>
+      </div>
+    </div>
+  </header>
+
+  {/* Admin Panel */}
+  {adminMode && (
+    <div className="max-w-6xl mx-auto px-4 mt-6">
+      <Card className="rounded-2xl shadow-sm">
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2"><Wand2 className="w-5 h-5"/> Admin: Upload Menu & Settings</CardTitle>
+        </CardHeader>
+        <CardContent className="grid md:grid-cols-3 gap-6">
+          {/* Add Item */}
+          <form onSubmit={addMenuItem} className="space-y-3">
+            <div className="text-sm font-medium">Add Menu Item</div>
+            <div className="grid gap-2">
+              <Label>Name</Label>
+              <Input value={newItem.name || ""} onChange={e=> setNewItem(v=> ({...v, name: e.target.value}))} required />
+            </div>
+            <div className="grid gap-2">
+              <Label>Description</Label>
+              <Textarea value={newItem.description || ""} onChange={e=> setNewItem(v=> ({...v, description: e.target.value}))} />
+            </div>
+            <div className="grid gap-2">
+              <Label>Price (₹)</Label>
+              <Input type="number" min={0} value={newItem.price as any || ""} onChange={e=> setNewItem(v=> ({...v, price: Number(e.target.value)}))} required />
+            </div>
+            <div className="grid gap-2">
+              <Label>Category</Label>
+              <Input placeholder="e.g., Burgers, Wraps, Pizza" value={newItem.category || ""} onChange={e=> setNewItem(v=> ({...v, category: e.target.value}))} />
+            </div>
+            <div className="flex items-center gap-4">
+              <div className="flex items-center gap-2"><Switch checked={!!newItem.veg} onCheckedChange={(v)=> setNewItem(x=> ({...x, veg: v}))}/><Label>Veg</Label></div>
+              <div className="flex items-center gap-2"><Switch checked={newItem.available !== false} onCheckedChange={(v)=> setNewItem(x=> ({...x, available: v}))}/><Label>Available</Label></div>
+            </div>
+            <div className="grid gap-2">
+              <Label>Photo</Label>
+              <Input type="file" accept="image/*" onChange={async (e)=> {
+                const f = e.target.files?.[0];
+                if (!f) return;
+                const data = await handleImageUpload(f);
+                setNewItem(v=> ({...v, image: data}));
+              }}/>
+              {newItem.image && <img src={newItem.image} alt="preview" className="w-full h-32 object-cover rounded-xl"/>}
+            </div>
+            <Button type="submit" className="rounded-2xl"><Plus className="w-4 h-4 mr-2"/> Add Item</Button>
+          </form>
+
+          {/* Settings */}
+          <div className="space-y-3">
+            <div className="text-sm font-medium">Store Settings</div>
+            <div className="grid gap-2">
+              <Label>Brand Name</Label>
+              <Input value={settings.brand} onChange={e=> setSettings((s:any)=> ({...s, brand: e.target.value}))}/>
+            </div>
+            <div className="grid gap-2">
+              <Label>Address</Label>
+              <Input value={settings.address} onChange={e=> setSettings((s:any)=> ({...s, address: e.target.value}))}/>
+            </div>
+            <div className="grid gap-2">
+              <Label>UPI ID (for intent link)</Label>
+              <Input placeholder="merchant@upi" value={settings.upiId} onChange={e=> setSettings((s:any)=> ({...s, upiId: e.target.value}))}/>
+            </div>
+            <div className="grid gap-2">
+              <Label>Razorpay Key ID</Label>
+              <Input placeholder="rzp_live_xxx" value={settings.razorpayKeyId} onChange={e=> setSettings((s:any)=> ({...s, razorpayKeyId: e.target.value}))}/>
+            </div>
+            <div className="grid gap-2">
+              <Label>Delivery Fee (₹)</Label>
+              <Input type="number" min={0} value={settings.deliveryFee} onChange={e=> setSettings((s:any)=> ({...s, deliveryFee: Number(e.target.value)}))}/>
+            </div>
+            <div className="grid gap-2">
+              <Label>Minimum Order (₹)</Label>
+              <Input type="number" min={0} value={settings.minOrder} onChange={e=> setSettings((s:any)=> ({...s, minOrder: Number(e.target.value)}))}/>
+            </div>
+            <div className="flex items-center gap-3">
+              <Switch checked={settings.enableUPIIntent} onCheckedChange={(v)=> setSettings((s:any)=> ({...s, enableUPIIntent: v}))}/>
+              <Label>Enable UPI Deep Link (no gateway)</Label>
+            </div>
+            <div className="flex items-center gap-3">
+              <Switch checked={settings.enableRazorpay} onCheckedChange={(v)=> setSettings((s:any)=> ({...s, enableRazorpay: v}))}/>
+              <Label>Enable Razorpay Checkout</Label>
+            </div>
+          </div>
+
+          {/* Menu Manager */}
+          <div className="space-y-3">
+            <div className="text-sm font-medium">Current Menu</div>
+            <div className="grid gap-3 max-h-[420px] overflow-auto pr-2">
+              {menu.length === 0 && <div className="text-sm text-slate-500">No items yet. Add some from the form.</div>}
+              {menu.map(m => (
+                <div key={m.id} className="flex gap-3 items-center p-3 rounded-2xl border">
+                  <img src={m.image || placeholder()} className="w-16 h-16 rounded-xl object-cover"/>
+                  <div className="flex-1 min-w-0">
+                    <div className="font-medium truncate">{m.name} <span className="text-xs text-slate-500">• {m.category}</span></div>
+                    <div className="text-xs text-slate-500 line-clamp-2">{m.description}</div>
+                    <div className="flex items-center gap-2 mt-1">
+                      <Badge variant={m.veg ? "default" : "secondary"}>{m.veg ? "Veg" : "Non-veg"}</Badge>
+                      <Badge variant={m.available ? "outline" : "destructive"}>{m.available ? "Available" : "Hidden"}</Badge>
+                    </div>
+                  </div>
+                  <div className="text-right">
+                    <div className="font-semibold">{currency(m.price)}</div>
+                    <div className="flex items-center gap-2 mt-2">
+                      <Button size="sm" variant="outline" onClick={()=> setMenu(prev => prev.map(x => x.id === m.id ? { ...x, available: !x.available } : x))}>{m.available ? "Hide" : "Show"}</Button>
+                      <Button size="icon" variant="ghost" onClick={()=> removeMenuItem(m.id)}><Trash2 className="w-4 h-4"/></Button>
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </CardContent>
+      </Card>
+    </div>
+  )}
+
+  {/* Menu Grid */}
+  <main className="max-w-6xl mx-auto px-4 mt-6 pb-24">
+    <div className="md:hidden mb-4">
+      <div className="flex items-center gap-2 bg-slate-100 rounded-xl px-3 py-2">
+        <Search className="w-4 h-4 text-slate-500" />
+        <input value={query} onChange={e => setQuery(e.target.value)} placeholder="Search menu" className="bg-transparent outline-none text-sm w-full" />
+      </div>
+    </div>
+
+    <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-5">
+      <AnimatePresence>
+        {filtered.map(item => (
+          <motion.div key={item.id} layout initial={{opacity:0, y:8}} animate={{opacity:1, y:0}} exit={{opacity:0, scale:0.98}}>
+            <Card className="rounded-2xl shadow-sm h-full flex flex-col">
+              <div className="relative">
+                <img src={item.image || placeholder()} alt={item.name} className="w-full h-40 object-cover rounded-t-2xl"/>
+                <div className="absolute top-2 left-2 flex gap-2">
+                  <Badge className={item.veg ? "bg-emerald-500" : "bg-rose-500"}>{item.veg ? "VEG" : "NON-VEG"}</Badge>
+                  {item.category && <Badge variant="secondary">{item.category}</Badge>}
+                </div>
+              </div>
+              <CardHeader className="pb-2">
+                <CardTitle className="text-lg">{item.name}</CardTitle>
+              </CardHeader>
+              <CardContent className="flex-1 flex flex-col">
+                <p className="text-sm text-slate-600 line-clamp-3">{item.description}</p>
+                <div className="mt-auto flex items-center justify-between pt-4">
+                  <div className="text-lg font-semibold flex items-center"><IndianRupee className="w-4 h-4"/>{item.price}</div>
+                  <Button className="rounded-xl" disabled={item.available === false} onClick={()=> { addToCart(item); setCartOpen(true); }}>
+                    <Plus className="w-4 h-4 mr-2"/> Add
+                  </Button>
+                </div>
+              </CardContent>
+            </Card>
+          </motion.div>
+        ))}
+      </AnimatePresence>
+    </div>
+  </main>
+
+  {/* Footer Cart Bar */}
+  <div className="fixed bottom-3 left-0 right-0 flex justify-center pointer-events-none">
+    <div className="pointer-events-auto">
+      <Button onClick={()=> setCartOpen(true)} className="rounded-2xl shadow-lg px-4">
+        <ShoppingCart className="w-4 h-4 mr-2"/> View Cart • {cart.reduce((s,c)=>s+c.qty,0)} items • {currency(total)}
+      </Button>
+    </div>
+  </div>
+</div>
+
+); }
+
+function placeholder() { return "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='480' height='320'%3E%3Crect width='100%25' height='100%25' fill='%23e2e8f0'/%3E%3Ctext x='50%25' y='50%25' dominant-baseline='middle' text-anchor='middle' fill='%236b7280' font-size='18' font-family='Arial'%3ENo photo%3C/text%3E%3C/svg%3E"; }
+
+function demoMenu(): MenuItem[] { return [ { id: uid("d"), name: "Paneer Wrap", description: "Lettuce, grilled paneer, onions & tomatoes.", price: 159, category: "Wraps", veg: true, available: true, image: "" }, { id: uid("d"), name: "Veg Wrap (Jalapeño Aioli)", description: "Crispy potato wedges, jalapeño aioli & cheese.", price: 149, category: "Wraps", veg: true, available: true, image: "" }, { id: uid("d"), name: "Shroom Burger", description: "Pan-seared marinated mushrooms, veggie patty, chilli & burger sauce.", price: 199, category: "Burgers", veg: true, available: true, image: "" }, { id: uid("d"), name: "Grilled Chicken Burger", description: "Hand-rolled chicken patty, lettuce, gherkins & spiced mayo.", price: 229, category: "Burgers", veg: false, available: true, image: "" }, { id: uid("d"), name: "Fiery Onion Pizza (11" thin)", description: "Onion, jalapeños, green chillies – classic heat.", price: 339, category: "Pizza", veg: true, available: true, image: "" }, ]; }
+
